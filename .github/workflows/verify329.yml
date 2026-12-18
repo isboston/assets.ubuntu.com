@@ -1,0 +1,93 @@
+name: Check asset filenames
+on:
+  push:
+    branches: [ci/329]
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: assets
+          POSTGRES_USER: assets
+          POSTGRES_PASSWORD: password
+        ports: ['5432:5432']
+      swift:
+        image: bouncestorage/swift-aio
+        ports: ['8080:8080']
+    env:
+      FLASK_DATABASE_URL: postgresql://assets:password@localhost:5432/assets
+      DATABASE_URL: postgresql://assets:password@localhost:5432/assets
+      FLASK_OS_AUTH_URL: http://localhost:8080/auth/v1.0
+      FLASK_SECRET_KEY: local-test
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libmagickwand-dev fonts-dejavu-core
+          pip install -q -r requirements.txt playwright
+          playwright install chromium
+          alembic upgrade head
+      - name: Start browser check
+        run: |
+          cat > /tmp/font.py <<'PY'
+          import sys, threading, pathlib
+          from unittest.mock import patch
+          from werkzeug.serving import make_server
+          from playwright.sync_api import sync_playwright
+          from webapp.app import app
+          @app.route('/font-test')
+          def test():
+              return '<html>test</html>'
+          with patch('webapp.views.file_manager') as files, sync_playwright() as pw:
+              files.fetch.return_value=pathlib.Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf').read_bytes()
+              files.headers.return_value={'last-modified':'Mon, 29 Jul 2024 17:29:55 GMT'}
+              server=make_server('127.0.0.1',8051,app)
+              threading.Thread(target=server.serve_forever, daemon=True).start()
+              browser=pw.chromium.launch()
+              print('Chromium',browser.version)
+              page=browser.new_page()
+              errors=[]
+              page.on('requestfailed',lambda r: errors.append(r.failure))
+              page.goto('http://127.0.0.1:8051/font-test')
+              for name in ['Regular.ttf','Font[wdth,wght].ttf','Font[wdth%2Cwght].ttf']:
+                  errors.clear()
+                  status=page.evaluate("""async name => {
+                      const face=new FontFace('Demo', 'url("/v1/f1ea362b-'+name+'")');
+                      try { await face.load() } catch {}
+                      return face.status
+                  }""",name)
+                  print(name,status,errors,flush=True)
+                  if sys.argv[1]=='before' and 'wdth' in name:
+                      assert 'net::ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_DISPOSITION' in errors
+                  else:
+                      assert status=='loaded'
+              browser.close()
+          PY
+      - name: Reproduce on main
+        run: |
+          git restore --source=694fffe -- webapp/views.py
+          python /tmp/font.py before
+          if python -m unittest tests.test_routes.TestRoutes.test_filename_with_comma; then exit 1; fi
+          git restore -- webapp/views.py
+      - name: Verify Chromium
+        run: python /tmp/font.py after
+      - name: Route tests and style
+        if: always()
+        run: |
+          git restore -- webapp/views.py
+          python -m unittest discover -v tests
+          black --check webapp/views.py tests/test_routes.py
+          flake8 webapp/views.py tests/test_routes.py
