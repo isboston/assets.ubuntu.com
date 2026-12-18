@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -36,7 +36,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libmagickwand-dev fonts-dejavu-core
+          sudo apt-get install -y -qq libmagickwand-dev fonts-dejavu-core libjpeg-turbo-progs optipng
           pip install -q -r requirements.txt playwright
           playwright install chromium
           alembic upgrade head
@@ -89,5 +89,5 @@ jobs:
         run: |
           git restore -- webapp/views.py
           python -m unittest discover -v tests
-          black --check webapp/views.py tests/test_routes.py
-          flake8 webapp/views.py tests/test_routes.py
+          black --check --line-length 79 webapp tests
+          flake8 --extend-ignore=E203 webapp tests
